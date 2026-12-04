@@ -1,0 +1,8 @@
+[package]
+name = "heddle"
+version = "0.1.0"
+edition = "2021"
+description = "Newest-first backtracking dependency resolver with derivation-chain conflict reports"
+license = "MIT"
+
+[dependencies]
