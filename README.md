@@ -1,5 +1,7 @@
 # heddle
 
+[![CI](https://github.com/M-2000-0/heddle/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/M-2000-0/heddle/actions/workflows/ci.yml)
+
 A dependency resolver with explanations: when it cannot solve, it names the packages and ranges that forced the conflict.
 
 **The failure it prevents:** the "could not resolve dependency tree" wall of text. Resolution is NP-hard, but the part users feel is not the search — it is not knowing why the search failed.
@@ -48,4 +50,8 @@ assert_eq!(solution["a"], Version::parse("1.0.0").unwrap());
 - Range/version unit tests: caret and comparator parsing, canonical display, intersection (`^1.2.0` ∩ `>=1.5.0` = `>=1.5.0 <2.0.0`), disjoint ranges intersecting to empty, containment, union merging.
 - Solver integration tests: newest version preferred; backtracking to an older version when the newest is impossible; unsatisfiable case whose message names both packages and both incompatible ranges; diamond with compatible overlap resolves; diamond with incompatible overlap fails with an explanation; a missing dependency is reported together with the requirement that asked for it.
 
-Status: working, tests passing.
+Status: passing — 9 tests on CI ([run history](https://github.com/M-2000-0/heddle/actions)).
+
+---
+
+Part of a ten-repo systems portfolio — [M-2000-0](https://github.com/M-2000-0). MIT licensed.
