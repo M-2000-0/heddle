@@ -2,6 +2,8 @@
 
 [![CI](https://github.com/M-2000-0/heddle/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/M-2000-0/heddle/actions/workflows/ci.yml)
 
+Rust · ~770 lines including tests · no dependencies
+
 A dependency resolver with explanations: when it cannot solve, it names the packages and ranges that forced the conflict.
 
 **The failure it prevents:** the "could not resolve dependency tree" wall of text. Resolution is NP-hard, but the part users feel is not the search — it is not knowing why the search failed.
@@ -22,6 +24,14 @@ could not resolve `b`:
   c 1.0.0 requires b <3.0.0
   these requirements are incompatible: nothing satisfies all of them (combined: <empty>)
 ```
+
+## Design notes
+
+- **Requirements carry their provenance.** Each one records where it came from (`root` or `name version`), so the explanation is unwound from the search state that actually failed — it is a record of what happened, not a message reconstructed afterwards.
+- **Deterministic by construction.** Packages are visited in `BTreeMap` order and candidates are sorted newest-first, so identical inputs produce identical resolutions and identical error text. A resolver that explains conflicts has to be reproducible first.
+- **When every candidate fails, report the most specific failure.** The solver keeps the conflict with the longest derivation chain, because that is the one that names the real culprit instead of the first branch it happened to try.
+- **Ranges are unions of intervals**, so "is this intersection empty?" is an exact question with an exact answer — the conflict is detected by arithmetic, not by trying versions until they run out.
+- **Requirement cycles** are handled where they appear: provenance unwinding stops at a repeated package instead of looping, and the message still prints what it has.
 
 ## What it does not do
 
