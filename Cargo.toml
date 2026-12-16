@@ -2,8 +2,11 @@
 name = "heddle"
 version = "0.1.0"
 edition = "2021"
-description = "Newest-first backtracking dependency resolver with derivation-chain conflict reports"
+description = "Dependency resolver that explains a failed resolution as a derivation chain of requirements"
 license = "MIT"
 repository = "https://github.com/M-2000-0/heddle"
+readme = "README.md"
+keywords = ["dependency-resolver", "semver", "backtracking", "pubgrub"]
+categories = ["algorithms", "development-tools"]
 
 [dependencies]

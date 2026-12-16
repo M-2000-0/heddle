@@ -135,14 +135,25 @@ impl Range {
 fn comparator(token: &str) -> Result<Range, String> {
     let bounds = if let Some(rest) = token.strip_prefix('^') {
         let v = Version::parse(rest)?;
-        let ceiling = if v.major > 0 {
-            Version::new(v.major + 1, 0, 0)
+        // The ceiling is where the first non-zero component changes. If that
+        // bump would overflow `u64` we carry into the next component; past the
+        // last component there is no representable ceiling left.
+        let upper = if v.major > 0 {
+            v.major
+                .checked_add(1)
+                .map_or(Bound::Unbounded, |n| Bound::Excluded(Version::new(n, 0, 0)))
         } else if v.minor > 0 {
-            Version::new(0, v.minor + 1, 0)
+            v.minor.checked_add(1).map_or(
+                Bound::Excluded(Version::new(1, 0, 0)),
+                |n| Bound::Excluded(Version::new(0, n, 0)),
+            )
         } else {
-            Version::new(0, 0, v.patch + 1)
+            v.patch.checked_add(1).map_or(
+                Bound::Excluded(Version::new(0, 1, 0)),
+                |n| Bound::Excluded(Version::new(0, 0, n)),
+            )
         };
-        (Bound::Included(v), Bound::Excluded(ceiling))
+        (Bound::Included(v), upper)
     } else if token == "*" {
         (Bound::Unbounded, Bound::Unbounded)
     } else if let Some(rest) = token.strip_prefix(">=") {
@@ -160,22 +171,36 @@ fn comparator(token: &str) -> Result<Range, String> {
     Ok(Range::from_intervals(vec![Interval { lower: bounds.0, upper: bounds.1 }]))
 }
 
-/// Compare bounds as upper endpoints, where `Unbounded` is largest.
+/// Compare bounds as upper endpoints, where `Unbounded` is largest and, at the
+/// same version, an inclusive bound reaches further than an exclusive one.
 fn upper_cmp(a: Bound, b: Bound) -> Ordering {
     match (a, b) {
         (Bound::Unbounded, Bound::Unbounded) => Ordering::Equal,
         (Bound::Unbounded, _) => Ordering::Greater,
         (_, Bound::Unbounded) => Ordering::Less,
-        _ => a.cmp(&b),
+        (Bound::Included(x), Bound::Included(y)) | (Bound::Excluded(x), Bound::Excluded(y)) => {
+            x.cmp(&y)
+        }
+        (Bound::Included(x), Bound::Excluded(y)) => x.cmp(&y).then(Ordering::Greater),
+        (Bound::Excluded(x), Bound::Included(y)) => x.cmp(&y).then(Ordering::Less),
     }
 }
 
 /// True when one interval's upper end and the next one's lower end leave no gap.
 fn joins(upper: Bound, lower: Bound) -> bool {
-    match (upper, lower) {
-        (Bound::Unbounded, _) => true,
-        (Bound::Excluded(_), Bound::Excluded(_)) => upper_cmp(upper, lower) == Ordering::Greater,
-        _ => upper_cmp(upper, lower) != Ordering::Less,
+    let (Bound::Included(hi) | Bound::Excluded(hi)) = upper else {
+        return true; // an unbounded upper reaches every version above.
+    };
+    let (Bound::Included(lo) | Bound::Excluded(lo)) = lower else {
+        return true; // an unbounded lower reaches every version below.
+    };
+    match hi.cmp(&lo) {
+        Ordering::Greater => true,
+        Ordering::Less => false,
+        // Same version: they still touch unless both bounds exclude it.
+        Ordering::Equal => {
+            !(matches!(upper, Bound::Excluded(_)) && matches!(lower, Bound::Excluded(_)))
+        }
     }
 }
 
@@ -274,5 +299,42 @@ mod tests {
         let split = r("<2.0.0").union(&r(">=3.0.0"));
         assert_eq!(split.to_string(), "<2.0.0 || >=3.0.0");
         assert!(!split.contains(&v("2.5.0")));
+    }
+
+    #[test]
+    fn intersection_keeps_the_tighter_of_two_uppers_at_one_version() {
+        // `<=1.0.0` admits 1.0.0 but `<1.0.0` does not, so their intersection
+        // must behave like `<1.0.0` regardless of argument order.
+        assert!(r("<=1.0.0").contains(&v("1.0.0")));
+        assert_eq!(r("<=1.0.0").intersection(&r("<1.0.0")).to_string(), "<1.0.0");
+        assert_eq!(r("<1.0.0").intersection(&r("<=1.0.0")).to_string(), "<1.0.0");
+        assert!(!r("<=1.0.0").intersection(&r("<1.0.0")).contains(&v("1.0.0")));
+        // The mirror image on the lower end must keep the tighter `>1.0.0`.
+        assert_eq!(r(">=1.0.0").intersection(&r(">1.0.0")).to_string(), ">1.0.0");
+    }
+
+    #[test]
+    fn union_merges_a_touching_inclusive_and_exclusive_boundary() {
+        // `<1.0.0` ends just below 1.0.0 and `>=1.0.0` starts at it: no gap,
+        // so the union is the whole line, not two intervals.
+        assert_eq!(r("<1.0.0").union(&r(">=1.0.0")).to_string(), "*");
+        assert_eq!(r("<=1.0.0").union(&r(">1.0.0")).to_string(), "*");
+        // Two exclusive bounds that meet at the same version leave it out.
+        let holed = r("<1.0.0").union(&r(">1.0.0"));
+        assert_eq!(holed.to_string(), "<1.0.0 || >1.0.0");
+        assert!(!holed.contains(&v("1.0.0")));
+    }
+
+    #[test]
+    fn caret_ceiling_does_not_overflow_large_components() {
+        // A caret bump that would exceed u64 must not panic; it simply has no
+        // representable ceiling, so the upper end stays unbounded.
+        assert_eq!(
+            r("^18446744073709551615.0.0").to_string(),
+            ">=18446744073709551615.0.0"
+        );
+        assert!(r("^18446744073709551615.0.0").contains(&v("18446744073709551615.9.9")));
+        // Carrying past the last minor/patch still excludes the next component.
+        assert_eq!(r("^0.0.18446744073709551615").to_string(), ">=0.0.18446744073709551615 <0.1.0");
     }
 }

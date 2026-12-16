@@ -2,19 +2,36 @@
 
 [![CI](https://github.com/M-2000-0/heddle/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/M-2000-0/heddle/actions/workflows/ci.yml)
 
-Rust · ~770 lines including tests · no dependencies
+`heddle` is a small, dependency-free dependency resolver for Rust whose second
+job is to say *why* a resolution failed. Instead of a bare "could not resolve
+dependency tree", it returns the chain of requirements that made the request
+impossible.
 
-A dependency resolver with explanations: when it cannot solve, it names the packages and ranges that forced the conflict.
-
-**The failure it prevents:** the "could not resolve dependency tree" wall of text. Resolution is NP-hard, but the part users feel is not the search — it is not knowing why the search failed.
+Picking a version set is the describable-but-hard part of package management (it
+is NP-hard in general). The part people actually get stuck on is the failure
+message: the resolver already knew which two requirements collided, and `heddle`
+is built so it can hand that back.
 
 ## What it does
 
-- `Version` (`1.2.3`) with ordering and display.
-- Ranges as a union of intervals: `^1.2.0`, `>=2.0.0 <3.0.0`, `=1.4.2`, `*`, whitespace for intersection, `||` for union. Full intersection, union, emptiness and containment, with canonical printing (`^1.2.0` prints as `>=1.2.0 <2.0.0`).
-- Registry model: a package, its published versions, and per-version dependencies; root requirements are a package plus a range.
-- Solver: newest-version-first backtracking with forward propagation of requirements. Returns a full `BTreeMap<String, Version>` assignment or a `Conflict`.
-- Conflicts carry a derivation chain built from the search, not a hand-written string:
+- `Version` — a three-component, ordered, `Display`-able version number.
+- `Range` — a set of versions held as a **union of disjoint intervals**, with
+  real set algebra: intersection, union, emptiness and containment, plus a
+  canonical rendering.
+- `Registry` — packages, their published versions, and the dependencies each
+  version declares; `Root` for what the project itself asks for.
+- `Solver` — newest-version-first backtracking that propagates requirements
+  forward and returns either a complete assignment or a `Conflict`.
+- `Conflict` — a derivation chain assembled from the search, not a hand-written
+  sentence.
+
+Ranges read the way you would write them: `^1.2.0`, `>=2.0.0 <3.0.0`, `=1.4.2`,
+`*`; whitespace means intersection and `||` means union. `^1.2.0` canonically
+prints as `>=1.2.0 <2.0.0`. Because ranges are intervals, "do these two
+requirements overlap?" is answered by arithmetic rather than by exhausting the
+published versions one by one.
+
+## Example failure
 
 ```
 could not resolve `b`:
@@ -25,22 +42,37 @@ could not resolve `b`:
   these requirements are incompatible: nothing satisfies all of them (combined: <empty>)
 ```
 
-## Design notes
+Every line is a requirement that was live in the search state when the branch
+died; none of it is reconstructed after the fact.
 
-- **Requirements carry their provenance.** Each one records where it came from (`root` or `name version`), so the explanation is unwound from the search state that actually failed — it is a record of what happened, not a message reconstructed afterwards.
-- **Deterministic by construction.** Packages are visited in `BTreeMap` order and candidates are sorted newest-first, so identical inputs produce identical resolutions and identical error text. A resolver that explains conflicts has to be reproducible first.
-- **When every candidate fails, report the most specific failure.** The solver keeps the conflict with the longest derivation chain, because that is the one that names the real culprit instead of the first branch it happened to try.
-- **Ranges are unions of intervals**, so "is this intersection empty?" is an exact question with an exact answer — the conflict is detected by arithmetic, not by trying versions until they run out.
-- **Requirement cycles** are handled where they appear: provenance unwinding stops at a repeated package instead of looping, and the message still prints what it has.
+## How it works
+
+- **Requirements remember where they came from.** Each carries its source
+  (`root` or `name version`), so a failure is unwound from the state that
+  actually failed.
+- **Deterministic by construction.** Packages are visited in `BTreeMap` order
+  and candidates are tried newest-first, so identical inputs always produce the
+  same resolution and the same error text.
+- **The most specific failure wins.** When every candidate under a package
+  fails, the solver keeps the conflict with the longest derivation chain — the
+  one that names the real culprit instead of the first branch it happened to
+  try.
+- **Cycles terminate.** Provenance unwinding stops at a package it has already
+  seen, and the search assigns each package at most once per branch, so a
+  dependency cycle cannot loop forever.
 
 ## What it does not do
 
-- **No clause learning and no CDCL unit propagation.** The search is plain backtracking; what it propagates is version requirements forward to dependents. "PubGrub style" here refers only to explaining failures with a derivation chain.
-- No manifest (TOML/JSON) loader; registries are built in code.
-- No differential fixtures against real npm/cargo manifests, no lockfile output.
-- Semver subset only: no pre-release/build metadata, no `~` ranges, no wildcards beyond `*`.
+- **No CDCL and no clause learning.** This is plain backtracking; what it
+  propagates forward is version requirements, not learned clauses. "PubGrub
+  style" applies only to explaining failures with a derivation chain.
+- No manifest loader — registries are built in code.
+- No differential testing against real npm/Cargo manifests, and no lockfile
+  output.
+- A semver subset: no pre-release or build metadata, no `~`, and no wildcards
+  beyond `*`.
 
-## Quickstart
+## Use it
 
 ```rust
 use heddle::{Package, Registry, Root, Solver, Version};
@@ -55,13 +87,16 @@ assert_eq!(solution["a"], Version::parse("1.0.0").unwrap());
 
 ## Tests
 
-`cargo test` runs 9 tests:
+`cargo test` runs 15 tests, in two layers.
 
-- Range/version unit tests: caret and comparator parsing, canonical display, intersection (`^1.2.0` ∩ `>=1.5.0` = `>=1.5.0 <2.0.0`), disjoint ranges intersecting to empty, containment, union merging.
-- Solver integration tests: newest version preferred; backtracking to an older version when the newest is impossible; unsatisfiable case whose message names both packages and both incompatible ranges; diamond with compatible overlap resolves; diamond with incompatible overlap fails with an explanation; a missing dependency is reported together with the requirement that asked for it.
+The range unit tests exercise caret and comparator parsing, canonical display,
+intersection (including two upper bounds on the *same* version, where only the
+tighter one should survive), disjoint ranges collapsing to empty, containment,
+and union merging of touching bounds.
 
-Status: passing — 9 tests on CI ([run history](https://github.com/M-2000-0/heddle/actions)).
+The resolver integration tests cover newest-version preference, one- and
+two-level backtracking, a dependency shared by two dependents with overlapping
+constraints, a mutual dependency cycle that must still terminate, and the exact
+wording of three different failure modes.
 
----
-
-Part of a ten-repo systems portfolio — [M-2000-0](https://github.com/M-2000-0). MIT licensed.
+MIT licensed.

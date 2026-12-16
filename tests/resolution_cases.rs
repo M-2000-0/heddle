@@ -110,3 +110,51 @@ fn missing_dependency_is_reported_with_its_requirement() {
     assert!(message.contains("a 1.0.0 requires ghost ^2.0.0"), "{message}");
     assert!(message.contains("no package named `ghost`"), "{message}");
 }
+
+#[test]
+fn shared_dependency_takes_the_tighter_of_two_upper_bounds() {
+    // Two dependents constrain `c` with `<=2.0.0` and `<2.0.0`. Their
+    // intersection excludes 2.0.0, so the resolver must fall back to c 1.0.0
+    // rather than reporting success with a version one dependent forbade.
+    let registry = registry(vec![
+        pkg("a", &["1.0.0"]).with_deps(v("1.0.0"), vec![dep("c", "<=2.0.0")]),
+        pkg("d", &["1.0.0"]).with_deps(v("1.0.0"), vec![dep("c", "<2.0.0")]),
+        pkg("c", &["1.0.0", "2.0.0"]),
+    ]);
+    let solution = Solver::new(&registry)
+        .solve(&[root("a", "^1.0.0"), root("d", "^1.0.0")])
+        .unwrap();
+    assert_eq!(solution["c"], v("1.0.0"));
+}
+
+#[test]
+fn resolves_a_mutual_dependency_without_looping() {
+    // a@1.0.0 needs b^1.0.0 and b@1.0.0 needs a^1.0.0: a cycle that still has
+    // a consistent assignment, so the search must terminate with a solution.
+    let registry = registry(vec![
+        pkg("a", &["1.0.0"]).with_deps(v("1.0.0"), vec![dep("b", "^1.0.0")]),
+        pkg("b", &["1.0.0"]).with_deps(v("1.0.0"), vec![dep("a", "^1.0.0")]),
+    ]);
+    let solution = Solver::new(&registry).solve_one(&root("a", "^1.0.0")).unwrap();
+    assert_eq!(solution["a"], v("1.0.0"));
+    assert_eq!(solution["b"], v("1.0.0"));
+}
+
+#[test]
+fn backtracks_two_levels_to_find_a_solution() {
+    // a@2 needs b^2, b@2 needs c^2, but only c@1 exists; the resolver must
+    // unwind both a and b to land on a@1 / b@1 / c@1.
+    let registry = registry(vec![
+        pkg("a", &["1.0.0", "2.0.0"])
+            .with_deps(v("1.0.0"), vec![dep("b", "^1.0.0")])
+            .with_deps(v("2.0.0"), vec![dep("b", "^2.0.0")]),
+        pkg("b", &["1.0.0", "2.0.0"])
+            .with_deps(v("1.0.0"), vec![dep("c", "^1.0.0")])
+            .with_deps(v("2.0.0"), vec![dep("c", "^2.0.0")]),
+        pkg("c", &["1.0.0"]),
+    ]);
+    let solution = Solver::new(&registry).solve_one(&root("a", ">=1.0.0")).unwrap();
+    assert_eq!(solution["a"], v("1.0.0"));
+    assert_eq!(solution["b"], v("1.0.0"));
+    assert_eq!(solution["c"], v("1.0.0"));
+}
